@@ -85,6 +85,58 @@ jobs:
             exit 1
           fi
 
+      - name: Keep selected Facebook extensions
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          import tempfile
+          import zipfile
+
+          ipa = "fbplus/test/com.facebook.Facebook.ipa"
+          keep = {
+              "NotificationServiceExtension.appex",
+              "NotificationContentExtension.appex",
+              "ShareExtension.appex",
+          }
+          # The Safari extension is built from Facebook Plus and injected later.
+          fd, temporary = tempfile.mkstemp(suffix=".ipa", dir=os.path.dirname(ipa))
+          os.close(fd)
+          try:
+              with zipfile.ZipFile(ipa) as source:
+                  main_plists = [
+                      name for name in source.namelist()
+                      if name.startswith("Payload/") and name.count("/") == 2
+                      and name.endswith(".app/Info.plist")
+                  ]
+                  if len(main_plists) != 1:
+                      raise RuntimeError(f"Expected one main app Info.plist, got: {main_plists}")
+                  prefix = main_plists[0].removesuffix("Info.plist") + "PlugIns/"
+                  found = {
+                      name[len(prefix):].split("/")[0]
+                      for name in source.namelist()
+                      if name.startswith(prefix)
+                      and name[len(prefix):].split("/")[0].endswith(".appex")
+                  }
+                  missing = keep - found
+                  if missing:
+                      raise RuntimeError(f"Required Facebook extensions missing: {sorted(missing)}")
+                  removed = found - keep
+                  with zipfile.ZipFile(temporary, "w") as output:
+                      for entry in source.infolist():
+                          if entry.filename.startswith(prefix):
+                              extension = entry.filename[len(prefix):].split("/")[0]
+                              if extension in removed:
+                                  continue
+                          output.writestr(entry, source.read(entry.filename))
+              os.replace(temporary, ipa)
+          finally:
+              if os.path.exists(temporary):
+                  os.unlink(temporary)
+          print(f"Kept Facebook extensions ({len(keep)}): {', '.join(sorted(keep))}")
+          print(f"Removed extensions ({len(removed)}): {', '.join(sorted(removed))}")
+          PYTHON
+
       - name: Install build tools
         run: |
           brew install ldid dpkg xz
@@ -191,6 +243,30 @@ jobs:
                   os.unlink(temporary)
 
           with zipfile.ZipFile(ipa) as archive:
+              expected = {
+                  "OpenInFacebookSafariExtension.appex",
+                  "NotificationServiceExtension.appex",
+                  "NotificationContentExtension.appex",
+                  "ShareExtension.appex",
+              }
+              prefix = target.removesuffix("Info.plist") + "PlugIns/"
+              expected_paths = {prefix + extension for extension in expected}
+              actual_paths = {
+                  "/".join(parts[:index + 1])
+                  for name in archive.namelist()
+                  for parts in [name.rstrip("/").split("/")]
+                  for index, part in enumerate(parts)
+                  if part.endswith(".appex")
+              }
+              if actual_paths != expected_paths:
+                  raise RuntimeError(f"Unexpected final extension list: {sorted(actual_paths)}")
+              for extension_path in sorted(expected_paths):
+                  plistlib.loads(archive.read(extension_path + "/Info.plist"))
+                  print(f"Verified extension: {extension_path}")
+              bridge = prefix + "NotificationServiceExtension.appex/FBPNotifyBridge.dylib"
+              if bridge not in archive.namelist():
+                  raise RuntimeError("Notification service bridge is missing")
+              print("Verified 4 extensions: Facebook requires 5 App IDs")
               info = plistlib.loads(archive.read(target))
               for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"):
                   if info.get(key) is not True:
