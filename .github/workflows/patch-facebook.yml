@@ -56,15 +56,14 @@ jobs:
           echo "PLUS_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "FBPLUS_TAG=$FBPLUS_TAG" >> "$GITHUB_ENV"
 
-      - name: Download pinned rootless DEB and notification bridge from release
+      - name: Download pinned rootless DEB from release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p fbplus/packages
-          gh release download "$FBPLUS_TAG" --repo ttlongdl/Facebook-Plus --pattern "Facebook-Plus-v${PLUS_VERSION}-rootless.deb" --pattern "FBPNotifyBridge.dylib" --dir fbplus/packages
+          gh release download "$FBPLUS_TAG" --repo ttlongdl/Facebook-Plus --pattern "Facebook-Plus-v${PLUS_VERSION}-rootless.deb" --dir fbplus/packages
           test -s "fbplus/packages/Facebook-Plus-v${PLUS_VERSION}-rootless.deb"
-          test -s fbplus/packages/FBPNotifyBridge.dylib
 
       - name: Download source IPA
         env:
@@ -85,7 +84,7 @@ jobs:
             exit 1
           fi
 
-      - name: Keep selected Facebook extensions
+      - name: Strip all app extensions from source IPA
         run: |
           set -euo pipefail
           python3 - <<'PYTHON'
@@ -94,47 +93,36 @@ jobs:
           import zipfile
 
           ipa = "fbplus/test/com.facebook.Facebook.ipa"
-          keep = {
-              "NotificationServiceExtension.appex",
-              "NotificationContentExtension.appex",
-              "ShareExtension.appex",
-          }
-          # The Safari extension is built from Facebook Plus and injected later.
+
+          def extension_paths(name):
+              parts = name.rstrip("/").split("/")
+              return {
+                  "/".join(parts[:index + 1])
+                  for index, part in enumerate(parts)
+                  if part.lower().endswith(".appex")
+              }
+
           fd, temporary = tempfile.mkstemp(suffix=".ipa", dir=os.path.dirname(ipa))
           os.close(fd)
           try:
-              with zipfile.ZipFile(ipa) as source:
-                  main_plists = [
-                      name for name in source.namelist()
-                      if name.startswith("Payload/") and name.count("/") == 2
-                      and name.endswith(".app/Info.plist")
-                  ]
-                  if len(main_plists) != 1:
-                      raise RuntimeError(f"Expected one main app Info.plist, got: {main_plists}")
-                  prefix = main_plists[0].removesuffix("Info.plist") + "PlugIns/"
-                  found = {
-                      name[len(prefix):].split("/")[0]
-                      for name in source.namelist()
-                      if name.startswith(prefix)
-                      and name[len(prefix):].split("/")[0].endswith(".appex")
-                  }
-                  missing = keep - found
-                  if missing:
-                      raise RuntimeError(f"Required Facebook extensions missing: {sorted(missing)}")
-                  removed = found - keep
-                  with zipfile.ZipFile(temporary, "w") as output:
-                      for entry in source.infolist():
-                          if entry.filename.startswith(prefix):
-                              extension = entry.filename[len(prefix):].split("/")[0]
-                              if extension in removed:
-                                  continue
-                          output.writestr(entry, source.read(entry.filename))
+              with zipfile.ZipFile(ipa) as source, zipfile.ZipFile(temporary, "w") as output:
+                  removed = set()
+                  for entry in source.infolist():
+                      extensions = extension_paths(entry.filename)
+                      if extensions:
+                          removed.update(extensions)
+                          continue
+                      output.writestr(entry, source.read(entry.filename))
+              with zipfile.ZipFile(temporary) as archive:
+                  if any(extension_paths(name) for name in archive.namelist()):
+                      raise RuntimeError("Source IPA still contains app extensions")
               os.replace(temporary, ipa)
           finally:
               if os.path.exists(temporary):
                   os.unlink(temporary)
-          print(f"Kept Facebook extensions ({len(keep)}): {', '.join(sorted(keep))}")
-          print(f"Removed extensions ({len(removed)}): {', '.join(sorted(removed))}")
+          for extension in sorted(removed):
+              print(f"Removed extension: {extension}")
+          print(f"Source extension count: 0 (removed {len(removed)})")
           PYTHON
 
       - name: Install build tools
@@ -162,27 +150,16 @@ jobs:
           test "$(dpkg-deb -f "${audio_debs[0]}" Version)" = "$AUDIO_VERSION" || { echo "::error::Audio DEB version mismatch"; exit 1; }
           echo "Using stable FBAudioFix $AUDIO_VERSION at $(git -C standalone/FBAudioFix rev-parse --short HEAD)"
 
-      - name: Build Safari extensions and merge icon metadata
+      - name: Merge icon metadata
         run: |
           set -euo pipefail
           mkdir -p fbplus/staging
           shopt -s nullglob
-          plugins=()
-          for mk in fbplus/OpenInFacebookSafariExtension/*/Makefile; do
-            ext_dir="$(dirname "$mk")"
-            make -C "$ext_dir" FINALPACKAGE=1
-            for candidate in "$ext_dir"/.theos/obj/*.appex; do
-              if [[ -f "$candidate/Info.plist" ]]; then plugins+=("$candidate"); fi
-            done
-          done
-          (( ${#plugins[@]} > 0 )) || { echo "::error::No Safari extension was built"; exit 1; }
-          printf '%s\n' "${plugins[@]}" > fbplus/staging/extensions.txt
-          logos=(fbplus/resources/logo/fbplus_*.png)
-          if (( ${#logos[@]} > 0 )); then
+          if compgen -G "fbplus/resources/logo/fbplus_*.png" >/dev/null; then
             python3 -c "import sys; sys.path.insert(0, 'fbplus'); from build import Paths, IconPlist; IconPlist(Paths()).write('fbplus/test/com.facebook.Facebook.ipa', 'fbplus/staging/icon-merge.plist')"
           fi
 
-      - name: Inject three DEBs and Safari extension
+      - name: Inject three DEBs and verify extension-free IPA
         env:
           CUSTOM_BUNDLE_ID: ${{ inputs.bundle_id }}
         run: |
@@ -192,22 +169,13 @@ jobs:
           audio=(standalone/FBAudioFix/packages/*.deb)
           shopee=(standalone/ShopeeBlocker/packages/*.deb)
           (( ${#fb[@]} == 1 && ${#audio[@]} == 1 && ${#shopee[@]} == 1 )) || exit 1
-          plugins=()
-          while IFS= read -r path; do plugins+=("$path"); done < fbplus/staging/extensions.txt
-          logos=(fbplus/resources/logo/fbplus_*.png)
-          extras=()
-          if [[ -f fbplus/staging/icon-merge.plist ]]; then extras+=(-l fbplus/staging/icon-merge.plist); fi
-          if [[ -n "$CUSTOM_BUNDLE_ID" ]]; then extras+=(-b "$CUSTOM_BUNDLE_ID"); fi
-          cyan -i fbplus/test/com.facebook.Facebook.ipa -o fbplus/staging/Facebook-Triple-Tweak-UNSIGNED.ipa \
-            -f "${fb[0]}" "${audio[0]}" "${shopee[0]}" \
-            "${logos[@]}" "${plugins[@]}" "${extras[@]}" -uwsgq
-          python3 - <<'PY'
-          import sys
-          sys.path.insert(0, 'fbplus')
-          from build import Paths, NSEBridge
-          NSEBridge(Paths(), False).inject('fbplus/staging/Facebook-Triple-Tweak-UNSIGNED.ipa', 'fbplus/packages/FBPNotifyBridge.dylib')
-          PY
-          # Patch the main app Info.plist after cyan injection, before signing.
+          args=(-i fbplus/test/com.facebook.Facebook.ipa -o fbplus/staging/Facebook-Triple-Tweak-UNSIGNED.ipa
+            -f "${fb[0]}" "${audio[0]}" "${shopee[0]}")
+          for logo in fbplus/resources/logo/fbplus_*.png; do args+=("$logo"); done
+          if [[ -f fbplus/staging/icon-merge.plist ]]; then args+=(-l fbplus/staging/icon-merge.plist); fi
+          if [[ -n "$CUSTOM_BUNDLE_ID" ]]; then args+=(-b "$CUSTOM_BUNDLE_ID"); fi
+          cyan "${args[@]}" -uwsgq
+          # Strip any extensions introduced by injection and patch the main app Info.plist.
           # Files exposes only Documents, not the entire Facebook sandbox.
           python3 - <<'PY'
           import os
@@ -216,6 +184,15 @@ jobs:
           import zipfile
 
           ipa = "fbplus/staging/Facebook-Triple-Tweak-UNSIGNED.ipa"
+
+          def extension_paths(name):
+              parts = name.rstrip("/").split("/")
+              return {
+                  "/".join(parts[:index + 1])
+                  for index, part in enumerate(parts)
+                  if part.lower().endswith(".appex")
+              }
+
           fd, temporary = tempfile.mkstemp(suffix=".ipa", dir=os.path.dirname(ipa))
           os.close(fd)
           try:
@@ -229,7 +206,12 @@ jobs:
                   if len(plist_paths) != 1:
                       raise RuntimeError(f"Expected one main app Info.plist, got: {plist_paths}")
                   target = plist_paths[0]
+                  removed = set()
                   for entry in source.infolist():
+                      extensions = extension_paths(entry.filename)
+                      if extensions:
+                          removed.update(extensions)
+                          continue
                       contents = source.read(entry.filename)
                       if entry.filename == target:
                           info = plistlib.loads(contents)
@@ -243,30 +225,16 @@ jobs:
                   os.unlink(temporary)
 
           with zipfile.ZipFile(ipa) as archive:
-              expected = {
-                  "OpenInFacebookSafariExtension.appex",
-                  "NotificationServiceExtension.appex",
-                  "NotificationContentExtension.appex",
-                  "ShareExtension.appex",
-              }
-              prefix = target.removesuffix("Info.plist") + "PlugIns/"
-              expected_paths = {prefix + extension for extension in expected}
               actual_paths = {
-                  "/".join(parts[:index + 1])
+                  path
                   for name in archive.namelist()
-                  for parts in [name.rstrip("/").split("/")]
-                  for index, part in enumerate(parts)
-                  if part.endswith(".appex")
+                  for path in extension_paths(name)
               }
-              if actual_paths != expected_paths:
-                  raise RuntimeError(f"Unexpected final extension list: {sorted(actual_paths)}")
-              for extension_path in sorted(expected_paths):
-                  plistlib.loads(archive.read(extension_path + "/Info.plist"))
-                  print(f"Verified extension: {extension_path}")
-              bridge = prefix + "NotificationServiceExtension.appex/FBPNotifyBridge.dylib"
-              if bridge not in archive.namelist():
-                  raise RuntimeError("Notification service bridge is missing")
-              print("Verified 4 extensions: Facebook requires 5 App IDs")
+              if actual_paths:
+                  raise RuntimeError(f"Unexpected final extensions: {sorted(actual_paths)}")
+              for extension in sorted(removed):
+                  print(f"Removed injected extension: {extension}")
+              print("Verified 0 app extensions: main app requires 1 App ID")
               info = plistlib.loads(archive.read(target))
               for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"):
                   if info.get(key) is not True:
