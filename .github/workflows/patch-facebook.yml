@@ -150,16 +150,26 @@ jobs:
           test "$(dpkg-deb -f "${audio_debs[0]}" Version)" = "$AUDIO_VERSION" || { echo "::error::Audio DEB version mismatch"; exit 1; }
           echo "Using stable FBAudioFix $AUDIO_VERSION at $(git -C standalone/FBAudioFix rev-parse --short HEAD)"
 
-      - name: Merge icon metadata
+      - name: Build OpenInFacebookSafariExtension and merge icon metadata
         run: |
           set -euo pipefail
           mkdir -p fbplus/staging
           shopt -s nullglob
+          plugins=()
+          for mk in fbplus/OpenInFacebookSafariExtension/*/Makefile; do
+            ext_dir="$(dirname "$mk")"
+            make -C "$ext_dir" FINALPACKAGE=1
+            for candidate in "$ext_dir"/.theos/obj/OpenInFacebookSafariExtension.appex; do
+              if [[ -f "$candidate/Info.plist" ]]; then plugins+=("$candidate"); fi
+            done
+          done
+          (( ${#plugins[@]} == 1 )) || { echo "::error::Expected exactly one OpenInFacebookSafariExtension"; exit 1; }
+          printf '%s\n' "${plugins[@]}" > fbplus/staging/extensions.txt
           if compgen -G "fbplus/resources/logo/fbplus_*.png" >/dev/null; then
             python3 -c "import sys; sys.path.insert(0, 'fbplus'); from build import Paths, IconPlist; IconPlist(Paths()).write('fbplus/test/com.facebook.Facebook.ipa', 'fbplus/staging/icon-merge.plist')"
           fi
 
-      - name: Inject three DEBs and verify extension-free IPA
+      - name: Inject three DEBs and OpenInFacebookSafariExtension
         env:
           CUSTOM_BUNDLE_ID: ${{ inputs.bundle_id }}
         run: |
@@ -172,10 +182,13 @@ jobs:
           args=(-i fbplus/test/com.facebook.Facebook.ipa -o fbplus/staging/Facebook-Triple-Tweak-UNSIGNED.ipa
             -f "${fb[0]}" "${audio[0]}" "${shopee[0]}")
           for logo in fbplus/resources/logo/fbplus_*.png; do args+=("$logo"); done
+          IFS= read -r safari_extension < fbplus/staging/extensions.txt
+          test -f "$safari_extension/Info.plist"
+          args+=("$safari_extension")
           if [[ -f fbplus/staging/icon-merge.plist ]]; then args+=(-l fbplus/staging/icon-merge.plist); fi
           if [[ -n "$CUSTOM_BUNDLE_ID" ]]; then args+=(-b "$CUSTOM_BUNDLE_ID"); fi
           cyan "${args[@]}" -uwsgq
-          # Strip any extensions introduced by injection and patch the main app Info.plist.
+          # Preserve the freshly built Safari extension; patch the main app Info.plist.
           # Files exposes only Documents, not the entire Facebook sandbox.
           python3 - <<'PY'
           import os
@@ -206,12 +219,7 @@ jobs:
                   if len(plist_paths) != 1:
                       raise RuntimeError(f"Expected one main app Info.plist, got: {plist_paths}")
                   target = plist_paths[0]
-                  removed = set()
                   for entry in source.infolist():
-                      extensions = extension_paths(entry.filename)
-                      if extensions:
-                          removed.update(extensions)
-                          continue
                       contents = source.read(entry.filename)
                       if entry.filename == target:
                           info = plistlib.loads(contents)
@@ -230,11 +238,15 @@ jobs:
                   for name in archive.namelist()
                   for path in extension_paths(name)
               }
-              if actual_paths:
-                  raise RuntimeError(f"Unexpected final extensions: {sorted(actual_paths)}")
-              for extension in sorted(removed):
-                  print(f"Removed injected extension: {extension}")
-              print("Verified 0 app extensions: main app requires 1 App ID")
+              safari_path = target.removesuffix("Info.plist") + "PlugIns/OpenInFacebookSafariExtension.appex"
+              if actual_paths != {safari_path}:
+                  raise RuntimeError(f"Expected only {safari_path}; found {sorted(actual_paths)}")
+              safari_info = plistlib.loads(archive.read(safari_path + "/Info.plist"))
+              executable = safari_info.get("CFBundleExecutable")
+              if not executable or "/" in executable or safari_path + "/" + executable not in archive.namelist():
+                  raise RuntimeError("Safari extension executable is missing")
+              print(f"Verified extension: {safari_path}")
+              print("Verified 1 app extension: main app and Safari extension require 2 App IDs")
               info = plistlib.loads(archive.read(target))
               for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"):
                   if info.get(key) is not True:
