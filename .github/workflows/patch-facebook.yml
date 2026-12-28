@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       fbplus_tag:
-        description: 'Facebook Plus release tag (latest or vX.Y.Z)'
+        description: 'Facebook Plus release tag (latest, vX.Y.Z or vX.Y.Z-N)'
         required: true
         default: 'latest'
         type: string
@@ -46,13 +46,13 @@ jobs:
           if [[ "$FBPLUS_TAG" == "latest" ]]; then
             FBPLUS_TAG="$(gh api repos/ttlongdl/Facebook-Plus/releases/latest --jq '.tag_name')"
           fi
-          [[ "$FBPLUS_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "::error::Invalid release tag: $FBPLUS_TAG"; exit 1; }
+          [[ "$FBPLUS_TAG" =~ ^[vV][0-9]+[.][0-9]+[.][0-9]+(-[0-9]+)?$ ]] || { echo "::error::Invalid release tag: $FBPLUS_TAG"; exit 1; }
           git clone --quiet --recursive https://github.com/ttlongdl/Facebook-Plus.git fbplus
           git -C fbplus fetch --tags --force
           git -C fbplus checkout --detach "$FBPLUS_TAG"
           git -C fbplus submodule update --init --recursive
           VERSION="$(awk -F': ' '/^Version:/{print $2; exit}' fbplus/control)"
-          test "$FBPLUS_TAG" = "v$VERSION"
+          test "${FBPLUS_TAG:1}" = "$VERSION" || { echo "::error::Tag $FBPLUS_TAG does not match control Version: $VERSION"; exit 1; }
           echo "PLUS_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "FBPLUS_TAG=$FBPLUS_TAG" >> "$GITHUB_ENV"
 
