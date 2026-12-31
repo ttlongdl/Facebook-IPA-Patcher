@@ -3,7 +3,7 @@
 Build a sideload-ready Facebook IPA from your own decrypted Facebook IPA with **three independent rootless DEBs**:
 
 - [Facebook Plus](https://github.com/ttlongdl/Facebook-Plus) **v1.0.4-1** (pinned and verified against the published release tag and `control` version)
-- [FBAudioFix](https://github.com/ttlongdl/FBAudioFix) — **stable 0.3.20**, built from the repository's main branch (including its standalone diagnostic logging)
+- [FBAudioFix](https://github.com/ttlongdl/FBAudioFix) — **approved 0.3.21**, built from the repository's main branch (including its standalone diagnostic logging)
 - [ShopeeBlocker](https://github.com/ttlongdl/ShopeeBlocker) — standalone, built from its repository's current main branch
 
 The [Build Facebook Plus Triple-Tweak IPA](.github/workflows/patch-facebook.yml) workflow is based on the successfully tested cyan three-DEB pipeline from Facebook-Plus. It also builds and injects the **Open in Facebook Safari extension** and custom icons. **FBAudioFix is not integrated into FBPlus**.
@@ -19,7 +19,7 @@ For this release, the output IPA is named `FB <Facebook-version> Plus v1.0.4-1.i
 
 ## CI and version integrity
 
-The pipeline checks out the latest published FBPlus release tag, requires **v1.0.4-1**, verifies it matches the FBPlus `control` version, builds its rootless DEB, and verifies the embedded DEB Version matches `control`. It builds FBAudioFix from its main branch and requires both `control` and the built DEB to report stable version `0.3.20`; ShopeeBlocker is also built from its main branch. All three are passed together to cyan, alongside the Safari extension and icon metadata. The workflow fails if expected DEBs or the Safari extension are missing. It validates the output ZIP before publishing.
+The pipeline checks out the latest published FBPlus release tag, requires **v1.0.4-1**, verifies it matches the FBPlus `control` version, builds its rootless DEB, and verifies the embedded DEB Version matches `control`. It builds FBAudioFix from its main branch and requires both `control` and the built DEB to report approved version `0.3.21`; ShopeeBlocker is also built from its main branch. All three are passed together to cyan, alongside the Safari extension and icon metadata. The workflow fails if expected DEBs or the Safari extension are missing. It validates the output ZIP before publishing.
 
 **Status (2026-11-03):** Facebook Plus v1.0.4-1 was synced upstream-first from v1.0.4, and the Triple-Tweak test workflow on `3rdnext` commit `5ddd08a` passed build, injection and Files-sharing verification. The user successfully installed and signed the IPA and tested Facebook login, two-level settings, Vietnamese, Story photo/video (including delayed video), Reels/Cinema Mode, Safari Open in Facebook, FBAudioFix audio, ShopeeBlocker and Files sharing. Independent Like Feed/Reels confirmation and Ads/Suggested filtering remain **not fully tested**. The patcher creates a **new versioned IPA release** when manually run after the Facebook Plus v1.0.4-1 DEB release; the older Facebook 585.0.0 + v1.0.3-1 release remains historical.
 
