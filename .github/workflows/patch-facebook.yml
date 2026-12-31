@@ -143,12 +143,12 @@ jobs:
             find "standalone/${repo}/packages" -maxdepth 1 -name '*.deb' -print
           done
           AUDIO_VERSION="$(awk -F': ' '/^Version:/{print $2; exit}' standalone/FBAudioFix/control)"
-          test "$AUDIO_VERSION" = "0.3.20" || { echo "::error::Expected stable FBAudioFix 0.3.20, got $AUDIO_VERSION"; exit 1; }
+          test "$AUDIO_VERSION" = "0.3.21" || { echo "::error::Expected approved FBAudioFix 0.3.21, got $AUDIO_VERSION"; exit 1; }
           shopt -s nullglob
           audio_debs=(standalone/FBAudioFix/packages/*.deb)
           (( ${#audio_debs[@]} == 1 )) || { echo "::error::Expected exactly one FBAudioFix DEB"; exit 1; }
           test "$(dpkg-deb -f "${audio_debs[0]}" Version)" = "$AUDIO_VERSION" || { echo "::error::Audio DEB version mismatch"; exit 1; }
-          echo "Using stable FBAudioFix $AUDIO_VERSION at $(git -C standalone/FBAudioFix rev-parse --short HEAD)"
+          echo "Using approved FBAudioFix $AUDIO_VERSION at $(git -C standalone/FBAudioFix rev-parse --short HEAD)"
 
       - name: Build OpenInFacebookSafariExtension and merge icon metadata
         run: |
